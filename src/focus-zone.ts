@@ -435,7 +435,7 @@ export function focusZone(container: HTMLElement, settings?: FocusZoneSettings):
       if (to && isActiveDescendantInputFocused()) {
         setActiveDescendant(from, to, directlyActivated)
       } else {
-        clearActiveDescendant()
+        clearActiveDescendant(from)
       }
 
       return
@@ -628,6 +628,7 @@ export function focusZone(container: HTMLElement, settings?: FocusZoneSettings):
   function reconcileElements() {
     const previous = currentFocusedElement
     const first = getFirstFocusableElement()
+    const previouslyManaged = new Set(focusableElements)
     const elements = getReconciledElements()
     const eligible = new Set(elements)
     for (const element of focusableElements) {
@@ -645,8 +646,14 @@ export function focusZone(container: HTMLElement, settings?: FocusZoneSettings):
       }
     }
 
-    const next = previous && eligible.has(previous) ? previous : preventInitialFocus ? undefined : elements[0]
-    const focusPrepended = focusPrependedElements && !wasDirectlyActivated && first !== elements[0]
+    const next =
+      previous && eligible.has(previous) ? previous : !previous && preventInitialFocus ? undefined : elements[0]
+    // Removal of the old first element is not a prepend; only treat it as one if the new first element is new or the old first remains.
+    const focusPrepended =
+      focusPrependedElements &&
+      !wasDirectlyActivated &&
+      first !== elements[0] &&
+      (!first || eligible.has(first) || !previouslyManaged.has(elements[0]))
     if (next !== previous || (focusPrepended && !preventInitialFocus)) {
       updateFocusedElement(focusPrepended && !preventInitialFocus ? elements[0] : next)
     }

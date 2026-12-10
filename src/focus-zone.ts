@@ -150,16 +150,16 @@ export type FocusZoneSettings = IterateFocusableElements & {
   focusableElementFilter?: (element: HTMLElement) => boolean
 
   /**
-   * Opt into reconciling the eligible elements in DOM order after mutations.
-   * These attributes are observed in addition to hidden and disabled. The filter
-   * is reapplied to the entire subtree, including descendants of changed groups.
-   * Omit to retain the existing incremental mutation handling.
+   * Check available elements again after DOM changes and keep them in DOM order.
+   * Watch these attributes as well as hidden and disabled. Apply the filter to
+   * all focusable elements in the container, including those inside changed groups.
+   * Leave this unset to keep the existing behavior.
    */
   observedAttributes?: readonly string[]
 
   /**
-   * Use manual to invoke navigation after framework event handlers have run.
-   * Automatic (the default) attaches a native keydown listener.
+   * Use manual to call handleKeyDown after your framework handlers.
+   * The default, automatic, adds a native keydown listener.
    */
   keyboardEventHandling?: 'automatic' | 'manual'
 
@@ -384,7 +384,7 @@ export const activeDescendantActivatedIndirectly = 'activated-indirectly'
 export const hasActiveDescendantAttribute = 'data-has-active-descendant'
 
 export interface FocusZoneController extends AbortController {
-  /** Handle a keydown event in manual mode. Does nothing after abort. */
+  /** Handle a keydown event in manual mode. Do nothing after the focus zone stops. */
   handleKeyDown(event: KeyboardEvent): void
 }
 
@@ -619,7 +619,7 @@ export function focusZone(container: HTMLElement, settings?: FocusZoneSettings):
   function getReconciledElements() {
     return [...iterateFocusableElements(container, {...iterateFocusableElementsOptions, onlyTabbable: false})].filter(
       element =>
-        // Managed elements were eligible before focusZone set their tabindex to -1.
+        // Keep managed elements available after focusZone sets their tabindex to -1.
         (!settings?.onlyTabbable || savedTabIndex.has(element) || isTabbable(element, settings.strict)) &&
         (settings?.focusableElementFilter?.(element) ?? true),
     )
@@ -925,26 +925,24 @@ export function focusZone(container: HTMLElement, settings?: FocusZoneSettings):
 
   // "keydown" is the event that triggers DOM focus change, so that is what we use here
   const handleKeyDown = (event: KeyboardEvent) => {
-    // Skip handling when meta/ctrl + arrow keys are pressed; let the browser
-    // handle native shortcuts (e.g. Firefox on Mac: cmd+left/right for back/forward).
+    // Let the browser handle Meta/Ctrl + Left/Right shortcuts.
     if ((event.metaKey || event.ctrlKey) && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
       return
     }
 
     if (event.key in KEY_TO_DIRECTION) {
       const keyBit = KEY_TO_BIT[event.key as keyof typeof KEY_TO_BIT]
-      // Check if the pressed key (keyBit) is one that is being used for focus (bindKeys)
+      // Handle only enabled navigation keys.
       if (
         !event.defaultPrevented &&
         (keyBit & bindKeys) > 0 &&
         !shouldIgnoreFocusHandling(event, document.activeElement)
       ) {
-        // Moving forward or backward?
         const direction = getDirection(event)
 
         let nextElementToFocus: HTMLElement | undefined = undefined
 
-        // If there is a custom function that retrieves the next focusable element, try calling that first.
+        // Try the custom navigation function first.
         if (settings?.getNextFocusable) {
           nextElementToFocus = settings.getNextFocusable(direction, document.activeElement ?? undefined, event)
         }
@@ -958,12 +956,11 @@ export function focusZone(container: HTMLElement, settings?: FocusZoneSettings):
           } else if (direction === 'next') {
             nextFocusedIndex += 1
           } else {
-            // end
             nextFocusedIndex = focusableElements.size - 1
           }
 
           if (nextFocusedIndex < 0) {
-            // Tab should never cause focus to wrap. Use focusTrap for that behavior.
+            // Let Tab leave the zone. Use focusTrap to keep focus inside.
             if (focusOutBehavior === 'wrap' && event.key !== 'Tab') {
               nextFocusedIndex = focusableElements.size - 1
             } else {
@@ -987,11 +984,10 @@ export function focusZone(container: HTMLElement, settings?: FocusZoneSettings):
         } else if (nextElementToFocus) {
           lastKeyboardFocusDirection = direction
 
-          // updateFocusedElement will be called implicitly when focus moves, as long as the event isn't prevented somehow
+          // The focus handler calls updateFocusedElement when focus moves.
           nextElementToFocus.focus({preventScroll})
         }
-        // Tab should always allow escaping from this container, so only
-        // preventDefault if tab key press already resulted in a focus movement
+        // Prevent Tab's default action only when it moves focus within the zone.
         if (event.key !== 'Tab' || nextElementToFocus) {
           event.preventDefault()
         }

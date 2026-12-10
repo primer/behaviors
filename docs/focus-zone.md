@@ -61,33 +61,46 @@ focusZone(focusZone, settings)
 
 ## API
 
-### Opt-in framework integration
+### Use focusZone with a framework
 
-Existing consumers retain automatic native keyboard handling and incremental
-mutation handling unless the following options are supplied:
+These options are optional. Existing behavior stays the same unless you enable them.
 
-- `keyboardEventHandling: 'manual'` skips the native keydown listener and returns
-  an `AbortController` with a `handleKeyDown(event: KeyboardEvent)` method.
-  Call it after application or framework handlers so `preventDefault()` can
-  cancel navigation. Do not also forward events in automatic mode.
-  After the returned controller or supplied `abortSignal` is aborted, manual
-  keyboard handling does nothing.
-- `observedAttributes: ['aria-disabled', 'inert']` opts into reconciling eligible
-  elements in DOM order after child or attribute mutations. These names are
-  observed in addition to `hidden` and `disabled`. The existing
-  `focusableElementFilter` is reapplied across the subtree, including descendants
-  of changed groups. The filter determines eligibility; observing an attribute
-  does not assign semantics to it. An empty array also opts into reconciliation.
-  The current element is retained when eligible; otherwise the first eligible
-  element is used (subject to `focusInStrategy` and `focusPrependedElements`).
-  No DOM focus is moved by reconciliation. Active-descendant attributes are
-  cleared when the collection becomes empty and on teardown.
+#### Control keyboard events
 
-An active-descendant controller need not be an input. A listbox can control itself
-if it has `tabindex="0"` and its filter includes only its options, not the listbox.
-Options must be discoverable as focusable elements, e.g. with `tabindex="-1"`.
-The consumer owns accessible naming, selection, activation, scrolling and
-controller availability.
+Set `keyboardEventHandling: 'manual'` to handle events through your framework.
+This skips the native `keydown` listener. The returned `AbortController` has a
+`handleKeyDown(event: KeyboardEvent)` method.
+
+Call this method after your application or framework handlers. They can cancel
+navigation with `preventDefault()`. Do not forward events in automatic mode.
+The method does nothing after you abort the returned controller or the supplied
+`abortSignal`.
+
+#### Update available elements
+
+Set `observedAttributes` to check available elements again after DOM changes.
+For example, `['aria-disabled', 'inert']` watches those attributes as well as
+`hidden` and `disabled`. An empty array enables the same checks but watches only
+`hidden` and `disabled`. Both forms also watch for added, removed, or moved children.
+
+Each update applies `focusableElementFilter` to all focusable elements in the
+container, including elements inside changed groups. The result follows DOM order.
+Your filter decides which elements to include. Watching an attribute does not
+define what it means.
+
+The current element stays active if it is still available. Otherwise, the first
+available element is used. The `focusInStrategy` and `focusPrependedElements`
+settings still apply. These updates do not move DOM focus. Active-descendant
+attributes are cleared when no elements remain or when you stop the focus zone.
+
+#### Use a listbox as the controller
+
+The active-descendant controller does not have to be an input. A listbox can
+control itself with `tabindex="0"`. Its filter must include only the options,
+not the listbox. Make the options focusable, for example with `tabindex="-1"`.
+
+Your component must still provide an accessible name and handle selection,
+activation, and scrolling. It must also control when the controller is available.
 
 ```ts
 const zone = focusZone(listbox, {
@@ -101,10 +114,10 @@ const zone = focusZone(listbox, {
     !element.closest('[hidden], [inert]'),
 })
 
-// From the application's keydown handler, after its cancellation logic:
+// Call after application handlers have had a chance to cancel the event.
 zone.handleKeyDown(event)
 
-// On teardown:
+// Stop the focus zone.
 zone.abort()
 ```
 

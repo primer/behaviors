@@ -2,4 +2,4 @@
 '@primer/behaviors': minor
 ---
 
-FocusZone: Add opt-in manual keyboard handling and dynamic focusable-element reconciliation. Existing keyboard and mutation behavior remains unchanged by default.
+FocusZone: Add options to let framework handlers run before keyboard navigation and to update available elements after DOM changes. Existing behavior stays the same unless you enable these options.

@@ -61,6 +61,53 @@ focusZone(focusZone, settings)
 
 ## API
 
+### Opt-in framework integration
+
+Existing consumers retain automatic native keyboard handling and incremental
+mutation handling unless the following options are supplied:
+
+- `keyboardEventHandling: 'manual'` skips the native keydown listener and returns
+  an `AbortController` with a `handleKeyDown(event: KeyboardEvent)` method.
+  Call it after application or framework handlers so `preventDefault()` can
+  cancel navigation. Do not also forward events in automatic mode.
+  After the returned controller or supplied `abortSignal` is aborted, manual
+  keyboard handling does nothing.
+- `observedAttributes: ['aria-disabled', 'inert']` opts into reconciling eligible
+  elements in DOM order after child or attribute mutations. These names are
+  observed in addition to `hidden` and `disabled`. The existing
+  `focusableElementFilter` is reapplied across the subtree, including descendants
+  of changed groups. The filter determines eligibility; observing an attribute
+  does not assign semantics to it. An empty array also opts into reconciliation.
+  The current element is retained when eligible; otherwise the first eligible
+  element is used (subject to `focusInStrategy` and `focusPrependedElements`).
+  No DOM focus is moved by reconciliation. Active-descendant attributes are
+  cleared when the collection becomes empty and on teardown.
+
+An active-descendant controller need not be an input. A listbox can control itself
+if it has `tabindex="0"` and its filter includes only its options, not the listbox.
+Options must be discoverable as focusable elements, e.g. with `tabindex="-1"`.
+The consumer owns accessible naming, selection, activation, scrolling and
+controller availability.
+
+```ts
+const zone = focusZone(listbox, {
+  activeDescendantControl: listbox,
+  keyboardEventHandling: 'manual',
+  observedAttributes: ['aria-disabled', 'inert'],
+  focusableElementFilter: element =>
+    element.getAttribute('role') === 'option' &&
+    element.closest('[role="listbox"]') === listbox &&
+    element.getAttribute('aria-disabled') !== 'true' &&
+    !element.closest('[hidden], [inert]'),
+})
+
+// From the application's keydown handler, after its cancellation logic:
+zone.handleKeyDown(event)
+
+// On teardown:
+zone.abort()
+```
+
 The `focusZone` function takes the following arguments.
 
 | Name      | Type                | Default | Description                                                                        |

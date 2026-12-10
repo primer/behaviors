@@ -1,6 +1,6 @@
 import {polyfill as eventListenerSignalPolyfill} from './polyfills/event-listener-signal.js'
 import {isMacOS} from './utils/user-agent.js'
-import {IterateFocusableElements, iterateFocusableElements} from './utils/iterate-focusable-elements.js'
+import {IterateFocusableElements, isTabbable, iterateFocusableElements} from './utils/iterate-focusable-elements.js'
 import {uniqueId} from './utils/unique-id.js'
 import {isEditableElement} from './utils/is-editable-element.js'
 import {IndexedSet} from './utils/indexed-set.js'
@@ -148,6 +148,20 @@ export type FocusZoneSettings = IterateFocusableElements & {
    * participation, implement this callback to return false for those elements.
    */
   focusableElementFilter?: (element: HTMLElement) => boolean
+
+  /**
+   * Opt into reconciling the eligible elements in DOM order after mutations.
+   * These attributes are observed in addition to hidden and disabled. The filter
+   * is reapplied to the entire subtree, including descendants of changed groups.
+   * Omit to retain the existing incremental mutation handling.
+   */
+  observedAttributes?: readonly string[]
+
+  /**
+   * Use manual to invoke navigation after framework event handlers have run.
+   * Automatic (the default) attaches a native keydown listener.
+   */
+  keyboardEventHandling?: 'automatic' | 'manual'
 
   /**
    * Bit flags that identify keys that will be bound to. Each available key either
@@ -369,13 +383,23 @@ export const activeDescendantActivatedDirectly = 'activated-directly'
 export const activeDescendantActivatedIndirectly = 'activated-indirectly'
 export const hasActiveDescendantAttribute = 'data-has-active-descendant'
 
+export interface FocusZoneController extends AbortController {
+  /** Handle a keydown event in manual mode. Does nothing after abort. */
+  handleKeyDown(event: KeyboardEvent): void
+}
+
 /**
  * Sets up the arrow key focus behavior for all focusable elements in the given `container`.
  * @param container
  * @param settings
  * @returns
  */
-export function focusZone(container: HTMLElement, settings?: FocusZoneSettings): AbortController {
+export function focusZone(
+  container: HTMLElement,
+  settings: FocusZoneSettings & {keyboardEventHandling: 'manual'},
+): FocusZoneController
+export function focusZone(container: HTMLElement, settings?: FocusZoneSettings): AbortController
+export function focusZone(container: HTMLElement, settings?: FocusZoneSettings): AbortController | FocusZoneController {
   // PERFORMANCE: IndexedSet provides O(1) membership checks via Set while maintaining array ordering.
   // This is critical for mousemove handlers which fire frequently and need fast has() checks.
   const focusableElements = new IndexedSet<HTMLElement>()
@@ -508,7 +532,10 @@ export function focusZone(container: HTMLElement, settings?: FocusZoneSettings):
    * then focuses the first element.
    */
   function reinitializeWithFreshElements() {
-    const freshElements = [...iterateFocusableElements(container, iterateFocusableElementsOptions)]
+    const freshElements =
+      settings?.observedAttributes === undefined
+        ? [...iterateFocusableElements(container, iterateFocusableElementsOptions)]
+        : getReconciledElements()
     focusableElements.clear()
     focusableElements.insertAt(0, freshElements)
     for (const element of freshElements) {
@@ -551,18 +578,22 @@ export function focusZone(container: HTMLElement, settings?: FocusZoneSettings):
     return (second.compareDocumentPosition(first) & Node.DOCUMENT_POSITION_PRECEDING) > 0
   }
 
+  function restoreTabIndex(element: HTMLElement) {
+    const savedIndex = savedTabIndex.get(element)
+    if (savedIndex !== undefined) {
+      if (savedIndex === null) {
+        element.removeAttribute('tabindex')
+      } else {
+        element.setAttribute('tabindex', savedIndex)
+      }
+      savedTabIndex.delete(element)
+    }
+  }
+
   function endFocusManagement(...elements: HTMLElement[]) {
     for (const element of elements) {
       focusableElements.delete(element)
-      const savedIndex = savedTabIndex.get(element)
-      if (savedIndex !== undefined) {
-        if (savedIndex === null) {
-          element.removeAttribute('tabindex')
-        } else {
-          element.setAttribute('tabindex', savedIndex)
-        }
-        savedTabIndex.delete(element)
-      }
+      restoreTabIndex(element)
 
       // If removing the last-focused element, move focus to the first element in the list.
       if (element === currentFocusedElement) {
@@ -585,12 +616,52 @@ export function focusZone(container: HTMLElement, settings?: FocusZoneSettings):
     typeof focusInStrategy === 'function' ? focusInStrategy(document.body) : getFirstFocusableElement()
   if (!preventInitialFocus) updateFocusedElement(initialElement)
 
+  function getReconciledElements() {
+    return [...iterateFocusableElements(container, {...iterateFocusableElementsOptions, onlyTabbable: false})].filter(
+      element =>
+        // Managed elements were eligible before focusZone set their tabindex to -1.
+        (!settings?.onlyTabbable || savedTabIndex.has(element) || isTabbable(element, settings.strict)) &&
+        (settings?.focusableElementFilter?.(element) ?? true),
+    )
+  }
+
+  function reconcileElements() {
+    const previous = currentFocusedElement
+    const first = getFirstFocusableElement()
+    const elements = getReconciledElements()
+    const eligible = new Set(elements)
+    for (const element of focusableElements) {
+      if (!eligible.has(element)) {
+        restoreTabIndex(element)
+        if (activeDescendantControl) element.removeAttribute(isActiveDescendantAttribute)
+      }
+    }
+    focusableElements.clear()
+    focusableElements.insertAt(0, elements)
+    for (const element of elements) {
+      if (!savedTabIndex.has(element)) savedTabIndex.set(element, element.getAttribute('tabindex'))
+      if (element !== previous && element.getAttribute('tabindex') !== '-1') {
+        element.setAttribute('tabindex', '-1')
+      }
+    }
+
+    const next = previous && eligible.has(previous) ? previous : preventInitialFocus ? undefined : elements[0]
+    const focusPrepended = focusPrependedElements && !wasDirectlyActivated && first !== elements[0]
+    if (next !== previous || (focusPrepended && !preventInitialFocus)) {
+      updateFocusedElement(focusPrepended && !preventInitialFocus ? elements[0] : next)
+    }
+  }
+
   // PERFORMANCE: MutationObserver callback is batched by the browser, but we further optimize by:
   // 1. Using Sets to deduplicate elements that appear in multiple mutations
   // 2. Separating read phase (collecting elements) from write phase (DOM modifications)
   // 3. Processing all removals before additions to handle element reordering efficiently
   // This prevents layout thrashing when many mutations occur in a single frame.
   const observer = new MutationObserver(mutations => {
+    if (settings?.observedAttributes !== undefined) {
+      reconcileElements()
+      return
+    }
     // Use Sets to automatically deduplicate elements that appear in multiple mutations
     const elementsToRemove = new Set<HTMLElement>()
     const elementsToAdd = new Set<HTMLElement>()
@@ -669,12 +740,13 @@ export function focusZone(container: HTMLElement, settings?: FocusZoneSettings):
   observer.observe(container, {
     subtree: true,
     childList: true,
-    attributeFilter: ['hidden', 'disabled'],
+    attributeFilter: ['hidden', 'disabled', ...(settings?.observedAttributes ?? [])],
     attributeOldValue: true,
   })
 
   const controller = new AbortController()
-  const signal = settings?.abortSignal ?? controller.signal
+  const optInIntegration = settings?.keyboardEventHandling === 'manual' || settings?.observedAttributes !== undefined
+  const signal = optInIntegration ? controller.signal : (settings?.abortSignal ?? controller.signal)
 
   signal.addEventListener('abort', () => {
     // Clean up: disconnect observer to prevent memory leak
@@ -682,7 +754,12 @@ export function focusZone(container: HTMLElement, settings?: FocusZoneSettings):
     // Clean up any modifications
     endFocusManagement(...focusableElements)
     focusableElements.clear()
+    if (optInIntegration && activeDescendantControl) clearActiveDescendant()
   })
+  if (optInIntegration && settings?.abortSignal) {
+    if (settings.abortSignal.aborted) controller.abort()
+    else settings.abortSignal.addEventListener('abort', () => controller.abort(), {once: true, signal})
+  }
 
   let elementIndexFocusedByClick: number | undefined = undefined
   container.addEventListener(
@@ -847,83 +924,87 @@ export function focusZone(container: HTMLElement, settings?: FocusZoneSettings):
   }
 
   // "keydown" is the event that triggers DOM focus change, so that is what we use here
-  keyboardEventRecipient.addEventListener(
-    'keydown',
-    event => {
-      // Skip handling when meta/ctrl + arrow keys are pressed; let the browser
-      // handle native shortcuts (e.g. Firefox on Mac: cmd+left/right for back/forward).
-      if ((event.metaKey || event.ctrlKey) && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
-        return
-      }
+  const handleKeyDown = (event: KeyboardEvent) => {
+    // Skip handling when meta/ctrl + arrow keys are pressed; let the browser
+    // handle native shortcuts (e.g. Firefox on Mac: cmd+left/right for back/forward).
+    if ((event.metaKey || event.ctrlKey) && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
+      return
+    }
 
-      if (event.key in KEY_TO_DIRECTION) {
-        const keyBit = KEY_TO_BIT[event.key as keyof typeof KEY_TO_BIT]
-        // Check if the pressed key (keyBit) is one that is being used for focus (bindKeys)
-        if (
-          !event.defaultPrevented &&
-          (keyBit & bindKeys) > 0 &&
-          !shouldIgnoreFocusHandling(event, document.activeElement)
-        ) {
-          // Moving forward or backward?
-          const direction = getDirection(event)
+    if (event.key in KEY_TO_DIRECTION) {
+      const keyBit = KEY_TO_BIT[event.key as keyof typeof KEY_TO_BIT]
+      // Check if the pressed key (keyBit) is one that is being used for focus (bindKeys)
+      if (
+        !event.defaultPrevented &&
+        (keyBit & bindKeys) > 0 &&
+        !shouldIgnoreFocusHandling(event, document.activeElement)
+      ) {
+        // Moving forward or backward?
+        const direction = getDirection(event)
 
-          let nextElementToFocus: HTMLElement | undefined = undefined
+        let nextElementToFocus: HTMLElement | undefined = undefined
 
-          // If there is a custom function that retrieves the next focusable element, try calling that first.
-          if (settings?.getNextFocusable) {
-            nextElementToFocus = settings.getNextFocusable(direction, document.activeElement ?? undefined, event)
+        // If there is a custom function that retrieves the next focusable element, try calling that first.
+        if (settings?.getNextFocusable) {
+          nextElementToFocus = settings.getNextFocusable(direction, document.activeElement ?? undefined, event)
+        }
+        if (!nextElementToFocus) {
+          const lastFocusedIndex = getCurrentFocusedIndex()
+          let nextFocusedIndex = lastFocusedIndex
+          if (direction === 'previous') {
+            nextFocusedIndex -= 1
+          } else if (direction === 'start') {
+            nextFocusedIndex = 0
+          } else if (direction === 'next') {
+            nextFocusedIndex += 1
+          } else {
+            // end
+            nextFocusedIndex = focusableElements.size - 1
           }
-          if (!nextElementToFocus) {
-            const lastFocusedIndex = getCurrentFocusedIndex()
-            let nextFocusedIndex = lastFocusedIndex
-            if (direction === 'previous') {
-              nextFocusedIndex -= 1
-            } else if (direction === 'start') {
-              nextFocusedIndex = 0
-            } else if (direction === 'next') {
-              nextFocusedIndex += 1
+
+          if (nextFocusedIndex < 0) {
+            // Tab should never cause focus to wrap. Use focusTrap for that behavior.
+            if (focusOutBehavior === 'wrap' && event.key !== 'Tab') {
+              nextFocusedIndex = focusableElements.size - 1
             } else {
-              // end
+              nextFocusedIndex = 0
+            }
+          }
+          if (nextFocusedIndex >= focusableElements.size) {
+            if (focusOutBehavior === 'wrap' && event.key !== 'Tab') {
+              nextFocusedIndex = 0
+            } else {
               nextFocusedIndex = focusableElements.size - 1
             }
-
-            if (nextFocusedIndex < 0) {
-              // Tab should never cause focus to wrap. Use focusTrap for that behavior.
-              if (focusOutBehavior === 'wrap' && event.key !== 'Tab') {
-                nextFocusedIndex = focusableElements.size - 1
-              } else {
-                nextFocusedIndex = 0
-              }
-            }
-            if (nextFocusedIndex >= focusableElements.size) {
-              if (focusOutBehavior === 'wrap' && event.key !== 'Tab') {
-                nextFocusedIndex = 0
-              } else {
-                nextFocusedIndex = focusableElements.size - 1
-              }
-            }
-            if (lastFocusedIndex !== nextFocusedIndex) {
-              nextElementToFocus = focusableElements.get(nextFocusedIndex)
-            }
           }
-
-          if (activeDescendantControl) {
-            updateFocusedElement(nextElementToFocus || currentFocusedElement, true)
-          } else if (nextElementToFocus) {
-            lastKeyboardFocusDirection = direction
-
-            // updateFocusedElement will be called implicitly when focus moves, as long as the event isn't prevented somehow
-            nextElementToFocus.focus({preventScroll})
-          }
-          // Tab should always allow escaping from this container, so only
-          // preventDefault if tab key press already resulted in a focus movement
-          if (event.key !== 'Tab' || nextElementToFocus) {
-            event.preventDefault()
+          if (lastFocusedIndex !== nextFocusedIndex) {
+            nextElementToFocus = focusableElements.get(nextFocusedIndex)
           }
         }
+
+        if (activeDescendantControl) {
+          updateFocusedElement(nextElementToFocus || currentFocusedElement, true)
+        } else if (nextElementToFocus) {
+          lastKeyboardFocusDirection = direction
+
+          // updateFocusedElement will be called implicitly when focus moves, as long as the event isn't prevented somehow
+          nextElementToFocus.focus({preventScroll})
+        }
+        // Tab should always allow escaping from this container, so only
+        // preventDefault if tab key press already resulted in a focus movement
+        if (event.key !== 'Tab' || nextElementToFocus) {
+          event.preventDefault()
+        }
       }
-    },
-    {signal},
-  )
+    }
+  }
+  if (settings?.keyboardEventHandling === 'manual') {
+    return Object.assign(controller, {
+      handleKeyDown(event: KeyboardEvent) {
+        if (!signal.aborted && !controller.signal.aborted) handleKeyDown(event)
+      },
+    })
+  }
+  keyboardEventRecipient.addEventListener('keydown', handleKeyDown, {signal})
   return controller
 }

@@ -61,6 +61,66 @@ focusZone(focusZone, settings)
 
 ## API
 
+### Use focusZone with a framework
+
+These options are optional. Existing behavior stays the same unless you enable them.
+
+#### Control keyboard events
+
+Set `keyboardEventHandling: 'manual'` to handle events through your framework.
+This skips the native `keydown` listener. The returned `AbortController` has a
+`handleKeyDown(event: KeyboardEvent)` method.
+
+Call this method after your application or framework handlers. They can cancel
+navigation with `preventDefault()`. Do not forward events in automatic mode.
+The method does nothing after you abort the returned controller or the supplied
+`abortSignal`.
+
+#### Update available elements
+
+Set `observedAttributes` to check available elements again after DOM changes.
+For example, `['aria-disabled', 'inert']` watches those attributes as well as
+`hidden` and `disabled`. An empty array enables the same checks but watches only
+`hidden` and `disabled`. Both forms also watch for added, removed, or moved children.
+
+Each update applies `focusableElementFilter` to all focusable elements in the
+container, including elements inside changed groups. The result follows DOM order.
+Your filter decides which elements to include. Watching an attribute does not
+define what it means.
+
+The current element stays active if it is still available. Otherwise, the first
+available element is used. The `focusInStrategy` and `focusPrependedElements`
+settings still apply. These updates do not move DOM focus. Active-descendant
+attributes are cleared when no elements remain or when you stop the focus zone.
+
+#### Use a listbox as the controller
+
+The active-descendant controller does not have to be an input. A listbox can
+control itself with `tabindex="0"`. Its filter must include only the options,
+not the listbox. Make the options focusable, for example with `tabindex="-1"`.
+
+Your component must still provide an accessible name and handle selection,
+activation, and scrolling. It must also control when the controller is available.
+
+```ts
+const zone = focusZone(listbox, {
+  activeDescendantControl: listbox,
+  keyboardEventHandling: 'manual',
+  observedAttributes: ['aria-disabled', 'inert'],
+  focusableElementFilter: element =>
+    element.getAttribute('role') === 'option' &&
+    element.closest('[role="listbox"]') === listbox &&
+    element.getAttribute('aria-disabled') !== 'true' &&
+    !element.closest('[hidden], [inert]'),
+})
+
+// Call after application handlers have had a chance to cancel the event.
+zone.handleKeyDown(event)
+
+// Stop the focus zone.
+zone.abort()
+```
+
 The `focusZone` function takes the following arguments.
 
 | Name      | Type                | Default | Description                                                                        |

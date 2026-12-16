@@ -13,6 +13,246 @@ async function nextTick() {
   return new Promise(resolve => setTimeout(resolve, 0))
 }
 
+describe('opt-in focus zone integration', () => {
+  function renderListbox() {
+    const result = render(
+      <div>
+        <input aria-label="Search" />
+        <ul role="listbox" tabIndex={0}>
+          <li id="apple" role="option" tabIndex={-1}>
+            Apple
+          </li>
+          <li role="group">
+            <ul>
+              <li id="banana" role="option" tabIndex={-1}>
+                Banana
+              </li>
+            </ul>
+          </li>
+        </ul>
+        <button>Outside</button>
+      </div>,
+    )
+    const listbox = result.getByRole('listbox')
+    const input = result.getByRole('textbox')
+    const apple = result.getByRole('option', {name: 'Apple'})
+    const banana = result.getByRole('option', {name: 'Banana'})
+    const filter = (element: HTMLElement) =>
+      element.getAttribute('role') === 'option' &&
+      element.getAttribute('aria-disabled') !== 'true' &&
+      !element.closest('[hidden], [inert]')
+    return {...result, listbox, input, apple, banana, filter}
+  }
+
+  it('only handles keyboard events explicitly in manual mode and respects cancellation and abort', () => {
+    const {listbox, input, apple, banana, filter} = renderListbox()
+    const external = new AbortController()
+    const zone = focusZone(listbox, {
+      activeDescendantControl: input,
+      focusableElementFilter: filter,
+      keyboardEventHandling: 'manual',
+      abortSignal: external.signal,
+    })
+    input.focus()
+    fireEvent.keyDown(input, {key: 'ArrowDown'})
+    expect(input.getAttribute('aria-activedescendant')).toBe(apple.id)
+
+    const cancelled = new KeyboardEvent('keydown', {key: 'ArrowDown', cancelable: true})
+    cancelled.preventDefault()
+    zone.handleKeyDown(cancelled)
+    expect(input.getAttribute('aria-activedescendant')).toBe(apple.id)
+
+    const next = new KeyboardEvent('keydown', {key: 'ArrowDown', cancelable: true})
+    zone.handleKeyDown(next)
+    expect(input.getAttribute('aria-activedescendant')).toBe(banana.id)
+    expect(next.defaultPrevented).toBe(true)
+
+    external.abort()
+    const afterAbort = new KeyboardEvent('keydown', {key: 'ArrowUp', cancelable: true})
+    zone.handleKeyDown(afterAbort)
+    expect(afterAbort.defaultPrevented).toBe(false)
+  })
+
+  it('keeps focus on a self-controlled listbox and cleans up when aborted', () => {
+    const {listbox, apple, banana, filter} = renderListbox()
+    const zone = focusZone(listbox, {
+      activeDescendantControl: listbox,
+      focusableElementFilter: filter,
+      observedAttributes: ['aria-disabled', 'inert'],
+      keyboardEventHandling: 'manual',
+    })
+    listbox.focus()
+    expect(listbox.tabIndex).toBe(0)
+    expect(listbox.getAttribute('aria-activedescendant')).toBe(apple.id)
+    zone.handleKeyDown(new KeyboardEvent('keydown', {key: 'ArrowDown'}))
+    expect(listbox.getAttribute('aria-activedescendant')).toBe(banana.id)
+    expect(document.activeElement).toBe(listbox)
+    expect(apple.tabIndex).toBe(-1)
+    expect(banana.tabIndex).toBe(-1)
+    zone.abort()
+    expect(listbox.hasAttribute('aria-activedescendant')).toBe(false)
+    expect(banana.hasAttribute(isActiveDescendantAttribute)).toBe(false)
+    const event = new KeyboardEvent('keydown', {key: 'ArrowUp', cancelable: true})
+    zone.handleKeyDown(event)
+    expect(event.defaultPrevented).toBe(false)
+    expect(listbox.tabIndex).toBe(0)
+  })
+
+  it('reevaluates disabled options and descendants of hidden or inert groups only when opted in', async () => {
+    const {listbox, input, apple, banana, filter, getByRole} = renderListbox()
+    const zone = focusZone(listbox, {
+      activeDescendantControl: input,
+      focusableElementFilter: filter,
+      observedAttributes: ['aria-disabled', 'inert'],
+    })
+    input.focus()
+    apple.setAttribute('aria-disabled', 'true')
+    await nextTick()
+    expect(input.getAttribute('aria-activedescendant')).toBe(banana.id)
+
+    const group = getByRole('group')
+    for (const attribute of ['hidden', 'inert']) {
+      group.setAttribute(attribute, '')
+      await nextTick()
+      expect(input.hasAttribute('aria-activedescendant')).toBe(false)
+      expect(banana.hasAttribute(isActiveDescendantAttribute)).toBe(false)
+      group.removeAttribute(attribute)
+      await nextTick()
+      expect(input.getAttribute('aria-activedescendant')).toBe(banana.id)
+    }
+
+    apple.setAttribute('aria-disabled', 'false')
+    await nextTick()
+    fireEvent.keyDown(input, {key: 'ArrowUp'})
+    expect(input.getAttribute('aria-activedescendant')).toBe(apple.id)
+    zone.abort()
+  })
+
+  it('retains the default attribute observation when reconciliation is omitted', async () => {
+    const {listbox, input, apple, banana, filter} = renderListbox()
+    const zone = focusZone(listbox, {activeDescendantControl: input, focusableElementFilter: filter})
+    input.focus()
+    banana.setAttribute('aria-disabled', 'true')
+    await nextTick()
+    fireEvent.keyDown(input, {key: 'ArrowDown'})
+    expect(input.getAttribute('aria-activedescendant')).toBe(banana.id)
+    expect(apple.tabIndex).toBe(-1)
+    zone.abort()
+  })
+
+  it.each([false, true])('retains originally tabbable elements when focusPrependedElements is %s', async prepend => {
+    const {listbox, input, apple, banana, filter} = renderListbox()
+    apple.tabIndex = 0
+    banana.tabIndex = 0
+    const excluded = document.createElement('li')
+    excluded.setAttribute('role', 'option')
+    excluded.tabIndex = -1
+    listbox.append(excluded)
+    const zone = focusZone(listbox, {
+      activeDescendantControl: input,
+      focusableElementFilter: filter,
+      observedAttributes: [],
+      onlyTabbable: true,
+      focusPrependedElements: prepend,
+    })
+    input.focus()
+    expect(input.getAttribute('aria-activedescendant')).toBe(apple.id)
+    listbox.append(document.createElement('span'))
+    await nextTick()
+    fireEvent.keyDown(input, {key: 'ArrowDown'})
+    expect(input.getAttribute('aria-activedescendant')).toBe(banana.id)
+    fireEvent.keyDown(input, {key: 'ArrowDown'})
+    expect(input.getAttribute('aria-activedescendant')).toBe(banana.id)
+    zone.abort()
+    expect(apple.tabIndex).toBe(0)
+    expect(banana.tabIndex).toBe(0)
+    expect(excluded.tabIndex).toBe(-1)
+  })
+
+  it('tears down opted-in observation when the returned controller is aborted with an external signal', async () => {
+    const {listbox, input, apple, banana, filter} = renderListbox()
+    const external = new AbortController()
+    const zone = focusZone(listbox, {
+      activeDescendantControl: input,
+      focusableElementFilter: filter,
+      observedAttributes: ['aria-disabled'],
+      abortSignal: external.signal,
+    })
+    input.focus()
+    zone.abort()
+    apple.remove()
+    banana.setAttribute('aria-disabled', 'true')
+    await nextTick()
+    expect(input.hasAttribute('aria-activedescendant')).toBe(false)
+    expect(external.signal.aborted).toBe(false)
+    expect(banana.hasAttribute(isActiveDescendantAttribute)).toBe(false)
+  })
+
+  it('preserves initial-focus policy and filters when reconciling prepended elements', async () => {
+    const {listbox, apple, banana, filter} = renderListbox()
+    const zone = focusZone(listbox, {
+      activeDescendantControl: listbox,
+      focusableElementFilter: filter,
+      observedAttributes: [],
+      focusPrependedElements: true,
+    })
+    listbox.focus()
+    expect(listbox.tabIndex).toBe(0)
+    expect(listbox.getAttribute('aria-activedescendant')).toBe(apple.id)
+    listbox.prepend(banana)
+    await nextTick()
+    expect(listbox.getAttribute('aria-activedescendant')).toBe(banana.id)
+    zone.abort()
+
+    const deferred = focusZone(listbox, {
+      activeDescendantControl: listbox,
+      focusableElementFilter: filter,
+      observedAttributes: [],
+      focusInStrategy: 'initial',
+    })
+    listbox.prepend(apple)
+    await nextTick()
+    expect(listbox.hasAttribute('aria-activedescendant')).toBe(false)
+    fireEvent.keyDown(listbox, {key: 'ArrowDown'})
+    expect(listbox.getAttribute('aria-activedescendant')).toBe(apple.id)
+    deferred.abort()
+  })
+
+  it('reconciles ordering and removals without moving DOM focus, including an empty collection', async () => {
+    const {listbox, apple, banana, filter, getByRole} = renderListbox()
+    const zone = focusZone(listbox, {
+      activeDescendantControl: listbox,
+      focusableElementFilter: filter,
+      observedAttributes: ['aria-disabled', 'inert'],
+    })
+    listbox.focus()
+    listbox.prepend(banana)
+    await nextTick()
+    expect(listbox.getAttribute('aria-activedescendant')).toBe(apple.id)
+    fireEvent.keyDown(listbox, {key: 'ArrowUp'})
+    expect(listbox.getAttribute('aria-activedescendant')).toBe(banana.id)
+    banana.remove()
+    await nextTick()
+    expect(listbox.getAttribute('aria-activedescendant')).toBe(apple.id)
+    expect(banana.hasAttribute(isActiveDescendantAttribute)).toBe(false)
+    apple.remove()
+    await nextTick()
+    expect(document.activeElement).toBe(listbox)
+    expect(listbox.hasAttribute('aria-activedescendant')).toBe(false)
+    getByRole('button').focus()
+    listbox.append(apple)
+    await nextTick()
+    expect(document.activeElement).toBe(getByRole('button'))
+    expect(listbox.hasAttribute('aria-activedescendant')).toBe(false)
+    listbox.focus()
+    expect(listbox.getAttribute('aria-activedescendant')).toBe(apple.id)
+    zone.abort()
+    listbox.append(banana)
+    await nextTick()
+    expect(listbox.hasAttribute('aria-activedescendant')).toBe(false)
+  })
+})
+
 // Since we use strict `isTabbable` checks within focus trap, we need to mock these
 // properties that Jest does not populate.
 beforeAll(() => {

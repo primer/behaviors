@@ -1,5 +1,11 @@
 # @primer/behaviors
 
+## 1.12.0
+
+### Minor Changes
+
+- [#858](https://github.com/primer/behaviors/pull/858) [`580fd32`](https://github.com/primer/behaviors/commit/580fd3289e4ac1b6cec15af6f3ef2c5905f61e50) Thanks [@TylerJDev](https://github.com/TylerJDev)! - FocusZone: Add options to let framework handlers run before keyboard navigation and to update available elements after DOM changes. Existing behavior stays the same unless you enable these options.
+
 ## 1.11.0
 
 ### Minor Changes

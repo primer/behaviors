@@ -493,7 +493,7 @@ export function focusZone(container: HTMLElement, settings?: FocusZoneSettings):
     activeDescendantCallback?.(undefined, previouslyActiveElement, false)
   }
 
-  function beginFocusManagement(...elements: HTMLElement[]) {
+  function beginFocusManagement(elements: HTMLElement[]) {
     // PERFORMANCE: Skip filter allocation when no filter function is provided (common case)
     const filteredElements = settings?.focusableElementFilter
       ? elements.filter(e => settings.focusableElementFilter!(e))
@@ -590,7 +590,7 @@ export function focusZone(container: HTMLElement, settings?: FocusZoneSettings):
     }
   }
 
-  function endFocusManagement(...elements: HTMLElement[]) {
+  function endFocusManagement(elements: Iterable<HTMLElement>) {
     for (const element of elements) {
       focusableElements.delete(element)
       restoreTabIndex(element)
@@ -609,7 +609,7 @@ export function focusZone(container: HTMLElement, settings?: FocusZoneSettings):
     onlyTabbable: settings?.onlyTabbable,
   }
   // Take all tabbable elements within container under management
-  beginFocusManagement(...iterateFocusableElements(container, iterateFocusableElementsOptions))
+  beginFocusManagement([...iterateFocusableElements(container, iterateFocusableElementsOptions)])
 
   // Open the first tabbable element for tabbing
   const initialElement =
@@ -713,12 +713,12 @@ export function focusZone(container: HTMLElement, settings?: FocusZoneSettings):
         }
       }
       if (toRemove.length > 0) {
-        endFocusManagement(...toRemove)
+        endFocusManagement(toRemove)
       }
     }
     // PERFORMANCE: For small Sets (typically 1-2 attribute mutations), spread is fine
     if (attributeRemovals.size > 0) {
-      endFocusManagement(...attributeRemovals)
+      endFocusManagement(attributeRemovals)
     }
 
     // Second pass (continued): perform all additions
@@ -734,13 +734,13 @@ export function focusZone(container: HTMLElement, settings?: FocusZoneSettings):
           // When focusPrependedElements is enabled, reinitialize to ensure correct focus
           reinitializeWithFreshElements()
         } else {
-          beginFocusManagement(...toAdd)
+          beginFocusManagement(toAdd)
         }
       }
     }
     // PERFORMANCE: For small Sets (typically 1-2 attribute mutations), spread is fine
     if (attributeAdditions.size > 0) {
-      beginFocusManagement(...attributeAdditions)
+      beginFocusManagement([...attributeAdditions])
     }
   })
 
@@ -759,7 +759,7 @@ export function focusZone(container: HTMLElement, settings?: FocusZoneSettings):
     // Clean up: disconnect observer to prevent memory leak
     observer.disconnect()
     // Clean up any modifications
-    endFocusManagement(...focusableElements)
+    endFocusManagement([...focusableElements])
     focusableElements.clear()
     if (optInIntegration && activeDescendantControl) clearActiveDescendant()
   })

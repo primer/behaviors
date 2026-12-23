@@ -247,3 +247,34 @@ describe('isTabbable', () => {
     expect(tabbable).toBeFalsy()
   })
 })
+
+describe('iterateFocusableElements without a callback NodeFilter', () => {
+  it('does not pass a filter to createTreeWalker', () => {
+    const original = document.createTreeWalker.bind(document)
+    const spy = jest.spyOn(document, 'createTreeWalker').mockImplementation((root, whatToShow, filter) => {
+      if (filter) {
+        throw new DOMException('Callback filters are not supported here', 'NotSupportedError')
+      }
+      return original(root, whatToShow)
+    })
+    try {
+      const {container} = render(
+        <div>
+          <button>One</button>
+          <span>
+            <button>Two</button>
+          </span>
+        </div>,
+      )
+      const root = container.firstChild as HTMLElement
+      const names = (reverse: boolean) =>
+        Array.from(iterateFocusableElements(root, {reverse})).map(element => element.textContent)
+
+      expect(names(false)).toEqual(['One', 'Two'])
+      expect(names(true)).toEqual(['Two', 'One'])
+      expect(spy).toHaveBeenCalledTimes(2)
+    } finally {
+      spy.mockRestore()
+    }
+  })
+})

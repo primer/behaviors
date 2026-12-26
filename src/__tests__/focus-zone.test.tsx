@@ -1388,3 +1388,15 @@ it('Should update focus to prepended element when current focus was directly act
 
   controller.abort()
 })
+
+describe('focus zone with very many focusable elements', () => {
+  it('does not overflow the call stack during setup', () => {
+    const container = document.createElement('div')
+    const fragment = document.createDocumentFragment()
+    for (let i = 0; i < 200_000; i++) fragment.appendChild(document.createElement('button'))
+    container.appendChild(fragment)
+    document.body.appendChild(container)
+    expect(() => focusZone(container)).not.toThrow()
+    container.remove()
+  })
+})

@@ -32,31 +32,30 @@ export function* iterateFocusableElements(
 ): Generator<HTMLElement, undefined, undefined> {
   const strict = options.strict ?? false
   const acceptFn = (options.onlyTabbable ?? false) ? isTabbable : isFocusable
-  const walker = document.createTreeWalker(container, NodeFilter.SHOW_ELEMENT, {
-    acceptNode: node =>
-      node instanceof HTMLElement && acceptFn(node, strict) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP,
-  })
-  let nextNode: Node | null = null
+  // Avoid a callback NodeFilter: browsers (notably Firefox) throw a NotSupportedError when the
+  // callback's global has scripts disabled. Filter manually instead.
+  const walker = (container.ownerDocument ?? document).createTreeWalker(container, NodeFilter.SHOW_ELEMENT)
+  const accepts = (node: Node | null): node is HTMLElement => node instanceof HTMLElement && acceptFn(node, strict)
 
   // Allow the container to participate
   if (!options.reverse && acceptFn(container, strict)) {
     yield container
   }
 
-  // If iterating in reverse, continue traversing down into the last child until we reach
-  // a leaf DOM node
   if (options.reverse) {
-    let lastChild = walker.lastChild()
-    while (lastChild) {
-      nextNode = lastChild
-      lastChild = walker.lastChild()
+    // Start at the last descendant in document order and walk backwards
+    let node: Node | null = null
+    for (let last = walker.lastChild(); last; last = walker.lastChild()) {
+      node = last
+    }
+    while (node) {
+      if (accepts(node)) yield node
+      node = walker.previousNode()
     }
   } else {
-    nextNode = walker.firstChild()
-  }
-  while (nextNode instanceof HTMLElement) {
-    yield nextNode
-    nextNode = options.reverse ? walker.previousNode() : walker.nextNode()
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      if (accepts(node)) yield node
+    }
   }
 
   // Allow the container to participate (in reverse)
